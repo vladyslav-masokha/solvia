@@ -80,6 +80,7 @@ try {
       '',
       'transactions',
       'budget',
+      'plan',
       'calendar',
       'debts',
       'goals',

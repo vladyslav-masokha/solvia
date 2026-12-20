@@ -134,6 +134,7 @@ function TxForm({ item: t, date, plan }: Extract<Popup, { type: 'tx' }>) {
           const amount = n('amount')!
           if (!v('title')) throw Error('Вкажіть назву операції.')
           const d = s.debts.find((x) => x.id === debt)
+          if (t?.debt === 'm5' && !d?.issued) throw Error('Спочатку перевірте дані оформлення.')
           if (kind === 'debt' && d && debtInfo(s, d).closed && !t?.paid)
             throw Error('Цей борг уже погашено.')
           if (linked && d && d.currency !== cur) throw Error('Валюти рахунку й боргу мають збігатися.')
@@ -263,11 +264,13 @@ function TxForm({ item: t, date, plan }: Extract<Popup, { type: 'tx' }>) {
               }}
             >
               <option value="">Без прив’язки</option>
-              {s.debts.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.title}
-                </option>
-              ))}
+              {s.debts
+                .filter((d) => d.id !== 'm5' || d.issued)
+                .map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.title}
+                  </option>
+                ))}
             </select>
           </label>
         )}
@@ -350,6 +353,8 @@ function DebtForm({ item: d }: Extract<Popup, { type: 'debt' }>) {
             throw Error('Цей борг уже має операції в іншій валюті.')
           if (v('next') && !n('payment')) throw Error('Вкажіть суму платежу.')
           const item: Debt = {
+            ...d,
+            personal: !!v('personal'),
             id: d?.id || uid(),
             title: v('title'),
             who: v('who'),
@@ -417,6 +422,16 @@ function DebtForm({ item: d }: Extract<Popup, { type: 'debt' }>) {
             </select>
           </label>
         </div>
+        {!d?.lender && (
+          <label className="check">
+            <input
+              type="checkbox"
+              name="personal"
+              defaultChecked={d?.personal || ['personal', 'friend', 'zeit'].includes(d?.id || '')}
+            />
+            Особистий борг або рахунок
+          </label>
+        )}
         <label>
           Примітки
           <textarea name="note" defaultValue={d?.note} />
@@ -448,6 +463,35 @@ function Detail({ item: d }: Extract<Popup, { type: 'detail' | 'early' }>) {
           </span>
         </div>
         <Bar p={q.progress || 0} color="var(--green)" />
+        <div className="contractFacts">
+          {d.issued && (
+            <div className="row">
+              Оформлено<b>{fmt(d.issued, { dateStyle: 'long' })}</b>
+            </div>
+          )}
+          {d.initial !== undefined && (
+            <div className="row">
+              Початкова сума<b>{cash(d.initial, d.currency)}</b>
+            </div>
+          )}
+          {d.fee !== undefined && (
+            <div className="row">
+              Комісія<b>{cash(d.fee, d.currency)}</b>
+            </div>
+          )}
+          {d.cost !== undefined && (
+            <div className="row">
+              Вартість договору<b>{cash(d.cost, d.currency)}</b>
+            </div>
+          )}
+          <div className="row">
+            Сплачено<b>{cash(q.settled, d.currency)}</b>
+          </div>
+          {!q.closed && !d.early && <small>Точну суму дострокового закриття не вказано.</small>}
+          {d.lender === 'openbank' && (
+            <small>Після січня дати прогнозовані. Останній платіж скориговано до залишку.</small>
+          )}
+        </div>
         <p className="hint">{d.note}</p>
         {d.rate !== undefined && <p>Ставка за місяць · {d.rate.toLocaleString('uk-UA')}%</p>}
         {d.early !== undefined && <p>Дострокове закриття · {cash(d.early, d.currency)}</p>}
@@ -461,7 +505,7 @@ function Detail({ item: d }: Extract<Popup, { type: 'detail' | 'early' }>) {
             </button>
           )}
         </div>
-        {d.id === 'zeit' && !q.closed && (
+        {d.id === 'zeit' && !q.closed && !s.debts.some((x) => x.id === 'friend') && (
           <button className="primary" onClick={() => open({ type: 'zeit' })}>
             Підтвердити позику й оплату рахунку
           </button>
@@ -525,11 +569,15 @@ export function Forms({ popup: p }: { popup: Popup }) {
           <p>
             {d.title} · {s.accounts.find((a) => a.id === d.account)?.title}
           </p>
+          <p className="hint">
+            Введіть суму за довідкою кредитора на дату погашення. Після підтвердження залишок буде
+            закрито.
+          </p>
           <Money
-            label={'Остаточна сума, ' + d.currency}
+            label={'Підтверджена кредитором сума закриття, ' + d.currency}
             name="amount"
             min={0.01}
-            value={d.early ?? debtInfo(s, d).left}
+            value={d.early}
           />
           <Field label="Дата" type="date" name="date" value={today()} />
         </Form>
@@ -663,9 +711,11 @@ export function Forms({ popup: p }: { popup: Popup }) {
       a &&
       (is
         ? s.accounts.length === 1 ||
+          s.expectedGift?.account === a.id ||
           s.txs.some((t) => [t.account, t.to].includes(a.id)) ||
           s.debts.some((d) => d.account === a.id)
         : s.cats.length === 1 ||
+          s.expectedGift?.cat === a.id ||
           s.txs.some((t) => t.cat === a.id) ||
           s.blocks.some((b) => a.id in b.limits) ||
           a.id === 'debt')
@@ -731,7 +781,9 @@ export function Forms({ popup: p }: { popup: Popup }) {
         <div className="stack">
           <p>Особистий профіль · SOLVIA</p>
           <p className="hint">
-            Дані зберігаються у цьому браузері. Збережіть копію перед зміною пристрою.
+            {window.solviaSync
+              ? 'Синхронізація через Netlify. Пріоритет змін із телефона.'
+              : 'Дані зберігаються у цьому браузері. Збережіть копію перед зміною пристрою.'}
           </p>
           <Link className="btn" to="/settings" onClick={() => open(null)}>
             Налаштування та резервні копії

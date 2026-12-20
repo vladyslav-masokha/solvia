@@ -11,6 +11,7 @@ import {
   CreditCard,
   Ellipsis,
   LayoutDashboard,
+  ChartSpline,
   Plus,
   Settings,
   Target,
@@ -25,12 +26,17 @@ import { Context, Edit, Modal, Month, type Popup, useApp } from './ui'
 import { Dashboard } from './Dashboard'
 import { Forms } from './Forms'
 import { Transactions, Budget, Debts, Goals, Preferences, Analytics } from './Pages'
+import { AnnualPlan } from './Plan'
+import { legacyPlan, migrateStored, storageKey } from './migrate'
+import { SyncStatus } from './SyncStatus'
+let initial: State | undefined
 const routes = [
   { path: '/', title: 'Огляд', icon: LayoutDashboard, page: <Dashboard /> },
   { path: '/transactions', title: 'Транзакції', icon: ArrowLeftRight, page: <Transactions /> },
   { path: '/budget', title: 'Бюджет', icon: Wallet, page: <Budget /> },
   { path: '/debts', title: 'Борги та кредити', icon: CreditCard, page: <Debts /> },
   { path: '/calendar', title: 'Календар платежів', icon: CalendarDays, page: <Transactions calendar /> },
+  { path: '/plan', title: 'Фінансовий план', icon: ChartSpline, page: <AnnualPlan /> },
   { path: '/goals', title: 'Фінансові цілі', icon: Target, page: <Goals /> },
   { path: '/analytics', title: 'Аналітика', icon: ChartNoAxesCombined, page: <Analytics /> },
   { path: '/settings', title: 'Налаштування', icon: Settings, page: <Preferences /> },
@@ -39,7 +45,7 @@ function Links({ mobile = false }) {
   const { open } = useApp()
   return (
     <>
-      {routes.slice(0, mobile ? 4 : 8).map(({ path, title, icon: Icon }, i) => (
+      {routes.slice(0, mobile ? 4 : routes.length).map(({ path, title, icon: Icon }, i) => (
         <NavLink aria-label={title} key={path} to={path} onClick={() => open(null)}>
           <Icon />
           {mobile && i === 3 ? 'Борги' : title}
@@ -54,14 +60,21 @@ function Links({ mobile = false }) {
     </>
   )
 }
-const key = 'solvia.v1'
+const key = storageKey
 let invalid = false
 function load() {
+  const boot = window as Window & { solviaTemplate?: unknown }
   try {
-    const item = localStorage.getItem(key)
-    if (item) return schema.parse(JSON.parse(item))
+    const ref = boot.solviaTemplate ? schema.parse(boot.solviaTemplate) : undefined
+    initial = ref
+    delete boot.solviaTemplate
+    const state = migrateStored(localStorage, ref)
+    if (state) return state
   } catch {
     invalid = true
+    try {
+      return schema.parse(JSON.parse(localStorage.getItem(key) || ''))
+    } catch {}
   }
   return seed()
 }
@@ -75,6 +88,8 @@ function App() {
   useEffect(() => {
     if (!invalid)
       try {
+        const previous = localStorage.getItem(key)
+        if (previous && JSON.parse(previous).planRevision && !s.planRevision) return
         localStorage.setItem(key, JSON.stringify(s))
       } catch {
         notice('Не вдалося записати дані')
@@ -103,6 +118,7 @@ function App() {
       set(parsed.data)
       open(null)
       notice(message)
+      setTimeout(() => window.dispatchEvent(new Event('solvia-change')), 100)
     } catch {
       notice('Не вдалося зберегти зміни у браузері')
     }
@@ -165,7 +181,7 @@ function App() {
             <button className="profile" onClick={() => open({ type: 'profile' })}>
               <span className="avatar">Я</span>
               <span>
-                Мій профіль<small>Локальні дані</small>
+                Мій профіль<small>{window.solviaSync ? 'Netlify · шифрування' : 'Локальні дані'}</small>
               </span>
               <ChevronRight />
             </button>
@@ -178,7 +194,7 @@ function App() {
           <div className="containerMain">
             <header>
               <h1>{page.title}</h1>
-              {![5, 7].includes(routes.indexOf(page)) && <Month />}
+              {!['/plan', '/goals', '/settings'].includes(page.path) && <Month />}
               <div className="actions">
                 <button
                   aria-label="Сповіщення"
@@ -198,9 +214,22 @@ function App() {
                 </button>
               </div>
             </header>
+            {!invalid && s.planRevision && <SyncStatus initial={initial} update={set} />}
             {!s.txs.length && !s.debts.length && (
               <p className="hint mb-4">
-                Відновіть особистий план через імпорт JSON у налаштуваннях або додайте першу операцію.
+                На новому пристрої відкрийте приватний QR-код SOLVIA або імпортуйте JSON у налаштуваннях.
+                Дані зберігаються окремо в кожному браузері.
+              </p>
+            )}
+            {legacyPlan(s) && (
+              <p className="warning mb-4">
+                Для оновлення договорів відкрийте приватний QR-код SOLVIA в цьому браузері або завантажте
+                умови у налаштуваннях. Поточні записи збережено.
+              </p>
+            )}
+            {s.debts.some((d) => d.id === 'm5' && !d.issued) && (
+              <p className="warning">
+                Є виконані операції за непідтвердженим кредитом. Перевірте історію перед оформленням.
               </p>
             )}
             {invalid && (

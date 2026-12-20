@@ -48,6 +48,12 @@ const debt = z.object({
   who: z.string(),
   currency: cur,
   initial: cents.optional(),
+  issued: date.optional(),
+  cost: cents.optional(),
+  fee: cents.optional(),
+  priorPaid: cents.optional(),
+  lender: z.enum(['mono', 'openbank']).optional(),
+  personal: z.boolean().optional(),
   left: cents.optional(),
   early: cents.optional(),
   payment: cents.positive().optional(),
@@ -77,6 +83,27 @@ const block = z.object({
 export const schema = z
   .object({
     version: z.literal(1),
+    planRevision: z.literal(2027).optional(),
+    display: z.enum(['EUR', 'UAH']).optional(),
+    expectedGift: z
+      .object({
+        id,
+        title: id,
+        account: id,
+        cat: id,
+        min: cents,
+        max: cents,
+        status: z.literal('undated'),
+      })
+      .optional(),
+    offer: z
+      .object({
+        amount: cents.positive(),
+        months: z.int().min(1).max(600),
+        fee: cents,
+        rate: z.number().nonnegative(),
+      })
+      .optional(),
     manual: z.boolean().optional(),
     asOf: z.int().optional(),
     fetched: z.int().optional(),

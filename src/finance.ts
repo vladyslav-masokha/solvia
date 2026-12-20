@@ -17,7 +17,8 @@ import {
 } from './model.ts'
 
 export const currency = (s: State, t: Tx) => s.accounts.find((a) => a.id === t.account)!.currency
-export const eur = (s: State, v: number, c: Currency) => (c === 'EUR' ? v : Math.round(v / s.fx))
+export const eur = (s: State, v: number, c: Currency) =>
+  c === 'EUR' ? v : Math.sign(v) * Math.round(Math.abs(v) / s.fx)
 export const value = (s: State, t: Tx) => eur(s, t.amount, currency(s, t))
 export const out = (t: Tx) => t.kind === 'expense' || t.kind === 'debt'
 export const budgetMonth = (t: Tx) => t.month || month(t.date)
@@ -43,15 +44,16 @@ export function balance(s: State, c: Currency, txs = s.txs.filter((t) => t.paid)
 export function debtInfo(s: State, d: Debt) {
   const history = s.txs.filter((t) => t.debt === d.id && t.paid && t.kind === 'debt').sort(byDate)
   const paid = total(
-    history.filter((t) => !t.historical),
+    history.filter((t) => !t.historical || d.cost !== undefined),
     (t) => t.amount,
   )
   const left = d.left === undefined ? undefined : Math.max(0, d.left - paid)
   const closed = d.status === 'closed' || left === 0 || history.some((t) => t.close)
-  const start = d.id === 'm5' ? d.left : (d.initial ?? d.left)
+  const start = d.cost ?? d.initial ?? d.left
   return {
     history,
     paid,
+    settled: paid + (d.priorPaid || 0),
     closed,
     left: closed ? 0 : left,
     progress: closed
@@ -61,14 +63,48 @@ export function debtInfo(s: State, d: Debt) {
         : undefined,
   }
 }
-export const debtTotal = (s: State) =>
-  total(
-    s.debts.filter((d) => d.status !== 'plan'),
-    (d) => eur(s, debtInfo(s, d).left || 0, d.currency),
-  )
+export function equivalent(s: State, e: number, u: number, c: Currency = 'EUR') {
+  return c === 'EUR' ? e + eur(s, u, 'UAH') : u + Math.sign(e) * Math.round(Math.abs(e) * s.fx)
+}
+export function debtTotal(s: State, c: Currency = 'EUR') {
+  const active = s.debts.filter((d) => d.status !== 'plan')
+  const sum = (cur: Currency) =>
+    total(
+      active.filter((d) => d.currency === cur),
+      (d) => debtInfo(s, d).left || 0,
+    )
+  return equivalent(s, sum('EUR'), sum('UAH'), c)
+}
+export const accountBalance = (s: State, id: string, rows: Tx[] = s.txs.filter((t) => t.paid)) =>
+  (s.accounts.find((a) => a.id === id)?.opening || 0) + total(rows, (t) => impact(s, t, id))
 export function schedule(s: State, end: string) {
   const rows = [...s.txs],
     exists = new Set([...s.skip, ...rows.map((t) => t.id)])
+  const job = s.txs.find((t) => t.id === 'job' && t.kind === 'income')
+  if (job && s.planRevision && !job.repeat) {
+    for (let i = 1; i < 12; i++) {
+      const target = shift(jan, i),
+        prev = shift(target, -1),
+        id = 'job:' + i
+      const date = prev + '-' + last(prev)
+      if (date > end) break
+      if (
+        exists.has(id) ||
+        s.txs.some((t) => t.kind === 'income' && t.title === job.title && budgetMonth(t) === target)
+      )
+        continue
+      rows.push({
+        ...job,
+        id,
+        date,
+        month: target,
+        paid: false,
+        estimate: true,
+        historical: false,
+        note: 'Прогноз наприкінці попереднього місяця. Підтвердьте дату й суму.',
+      })
+    }
+  }
   for (const t of s.txs) {
     for (let i = 1; i < (t.repeat || 1); i++) {
       const id = t.id + ':' + i,
@@ -88,7 +124,11 @@ export function schedule(s: State, end: string) {
   }
   for (const d of s.debts) {
     const info = debtInfo(s, d)
-    if (info.closed || !d.next || !d.payment) continue
+    if (d.status === 'plan' || info.closed || !d.next || !d.payment) continue
+    const external = rows.filter(
+      (t) => t.debt === d.id && t.kind === 'debt' && !t.id.startsWith('due:' + d.id + ':'),
+    )
+    const assigned = new Set<string>()
     let rest =
       (info.left ?? Infinity) -
       total(
@@ -101,7 +141,22 @@ export function schedule(s: State, end: string) {
         date = shift(d.next, i)
       if (date > end) break
       if (exists.has(id)) continue
-      const amount = Math.min(rest, d.payment)
+      const recorded = external.find(
+        (t) =>
+          !assigned.has(t.id) &&
+          ((t.id === 'mono2' && d.id === 'm2' && i === 0) ||
+            (month(t.date) === month(date) && t.amount === d.payment && !t.close)),
+      )
+      if (recorded) {
+        assigned.add(recorded.id)
+        continue
+      }
+      const amount =
+        i === count - 1 &&
+        Number.isFinite(rest) &&
+        (rest <= d.payment + count || (d.cost && !s.skip.some((k) => k.startsWith('due:' + d.id + ':'))))
+          ? rest
+          : Math.min(rest, d.payment)
       rows.push({
         id,
         title: d.title,
@@ -112,7 +167,7 @@ export function schedule(s: State, end: string) {
         amount,
         paid: false,
         account: d.account,
-        estimate: ['zeit', 'personal', 'm5'].includes(d.id),
+        estimate: ['zeit', 'personal', 'friend'].includes(d.id) || (d.lender === 'openbank' && i > 0),
         note: d.note,
       })
       rest -= amount
@@ -122,6 +177,7 @@ export function schedule(s: State, end: string) {
     .filter(
       (t) =>
         t.date <= end &&
+        (t.paid || !t.debt || !s.debts.some((d) => d.id === t.debt && d.status === 'plan')) &&
         (t.paid || !t.debt || !s.debts.some((d) => d.id === t.debt && debtInfo(s, d).closed)),
     )
     .sort(byDate)
@@ -130,7 +186,7 @@ export function included(s: State, t: Tx) {
   if (t.paid) return true
   if (t.gift) return false
   const d = s.debts.find((d) => d.id === t.debt)
-  return d?.status !== 'plan' || (d.id === 'm5' && s.includeLoan)
+  return d?.status !== 'plan'
 }
 export function limits(s: State, b: Block) {
   return Object.entries(b.limits).map(([id, max]) => {
@@ -208,12 +264,26 @@ export function forecast(s: State, m: string, spread = true) {
   let e = balance(s, 'EUR', []),
     u = balance(s, 'UAH', []),
     extra = 0
-  const after = new Map<string, { sum: number; local: number }>()
+  const after = new Map<string, { sum: number; local: number; actual: number; account: number }>()
+  const accounts = new Map(s.accounts.map((a) => [a.id, a.opening]))
+  let actualE = e,
+    actualU = u
   const sum = () => e + eur(s, u, 'UAH') - extra
   function apply(t: Tx) {
     e += balanceChange(t, 'EUR')
     u += balanceChange(t, 'UAH')
-    after.set(t.id, { sum: sum(), local: currency(s, t) === 'EUR' ? e - extra : u })
+    if (t.paid) {
+      actualE += balanceChange(t, 'EUR')
+      actualU += balanceChange(t, 'UAH')
+    }
+    for (const id of [t.account, t.to])
+      if (id) accounts.set(id, (accounts.get(id) || 0) + impact(s, t, id))
+    after.set(t.id, {
+      sum: sum(),
+      local: currency(s, t) === 'EUR' ? e - extra : u,
+      actual: currency(s, t) === 'EUR' ? actualE : actualU,
+      account: accounts.get(t.account)!,
+    })
   }
   function balanceChange(t: Tx, c: Currency) {
     return total(
@@ -235,6 +305,7 @@ export function forecast(s: State, m: string, spread = true) {
       }
     }
   rows.filter((t) => t.date < first).forEach(apply)
+  const opening = sum()
   const daily = Array.from({ length: last(m) }, (_, i) => ({ date: m + '-' + pad(i + 1), extra: 0 }))
   if (spread)
     for (const g of groups.filter((g) => g.extra)) {
@@ -260,15 +331,24 @@ export function forecast(s: State, m: string, spread = true) {
   const points = daily.map(({ date, extra: cost }, i) => {
     rows.filter((t) => t.date === date).forEach(apply)
     extra += cost
-    const paid = s.txs.filter((t) => t.paid && t.date <= date)
+
     return {
       date,
       day: i + 1,
       v: sum() / 100,
-      actual: (balance(s, 'EUR', paid) + eur(s, balance(s, 'UAH', paid), 'UAH')) / 100,
+      actual: equivalent(s, actualE, actualU) / 100,
+      eur: e - extra,
+      uah: u,
     }
   })
-  return { points, after, end: sum(), negative: points.find((p) => p.v < 0) }
+  return {
+    points,
+    opening,
+    after,
+    end: sum(),
+    actual: equivalent(s, actualE, actualU),
+    negative: points.find((p) => p.v < 0),
+  }
 }
 export function replaceTx(s: State, t: Tx): State {
   // A manually entered instalment can settle an existing occurrence.
@@ -287,31 +367,38 @@ export function replaceTx(s: State, t: Tx): State {
   const debts = s.debts.map((d) =>
     t.debt === d.id && d.status === 'plan' && t.paid ? { ...d, status: 'active' as const } : d,
   )
-  return { ...s, txs, debts }
+  return { ...s, txs, debts, expectedGift: t.gift && t.paid ? undefined : s.expectedGift }
 }
 export function payZeit(s: State, date: string) {
   const d = s.debts.find((d) => d.id === 'zeit')!
+  if (!d || s.debts.some((x) => x.id === 'friend') || debtInfo(s, d).closed)
+    throw Error('Цей рахунок уже закрито.')
   const amount = debtInfo(s, d).left!
   if (!amount) throw Error('Вкажіть залишок боргу за рахунком.')
   const common = { amount, date, account: d.account, paid: true, cat: 'debt' }
   return {
     ...s,
-    debts: s.debts.map((x) =>
-      x.id === 'zeit'
-        ? {
-            ...x,
-            id: 'friend',
-            title: 'Позика на ' + d.title,
-            who: 'Знайомі',
-            next: jan + '-16',
-            note: 'Повернення після 15 січня.',
-          }
-        : x,
-    ),
+    debts: [
+      ...s.debts.map((x) => (x.id === 'zeit' ? { ...x, status: 'closed' as const } : x)),
+      {
+        id: 'friend',
+        account: d.account,
+        currency: d.currency,
+        title: 'Позика на ' + d.title,
+        who: 'Знайомі',
+        status: 'active' as const,
+        personal: true,
+        next: date < jan + '-16' ? jan + '-16' : undefined,
+        initial: amount,
+        left: amount,
+        payment: amount,
+        count: 1,
+        issued: date,
+        note: 'Повернення після 15 січня.',
+      },
+    ],
     txs: [
-      ...s.txs
-        .filter((t) => t.debt !== 'zeit' || t.paid)
-        .map((t) => (t.debt === 'zeit' ? { ...t, debt: undefined } : t)),
+      ...s.txs.filter((t) => t.debt !== 'zeit' || t.paid),
       {
         ...common,
         id: 'zeit-loan',
@@ -319,38 +406,9 @@ export function payZeit(s: State, date: string) {
         kind: 'loan' as const,
         debt: 'friend',
       },
-      { ...common, id: 'zeit-paid', title: d.title, kind: 'debt' as const },
+      { ...common, id: 'zeit-paid', title: d.title, kind: 'debt' as const, debt: d.id },
     ],
   }
-}
-export const scenario = (
-  s: State,
-  gift: number,
-  job: number,
-  kind: boolean,
-  loan: boolean,
-  m: string,
-) => {
-  const copy = { ...s, includeLoan: loan, txs: [...s.txs] }
-  const add = (id: string, date: string, amount: number, account: string) =>
-    copy.txs.push({ id, amount, account, date, kind: 'income', cat: 'income', paid: false, title: id })
-  const mono = s.accounts.find((a) => a.currency === 'UAH')
-  if (gift && !s.txs.some((t) => t.gift && t.paid))
-    add(
-      'giftDemo',
-      s.txs.find((t) => t.gift)?.date || jan + '-01',
-      mono ? gift : Math.round(gift / s.fx),
-      mono?.id || s.accounts[0].id,
-    )
-  const eurId = s.accounts.find((a) => a.currency === 'EUR')?.id || s.accounts[0].id
-  const k = s.txs.find((t) => t.id === 'kind')
-  for (let i = 0; i < 120 && shift(jan, i) <= m; i++) {
-    const date = shift(jan, i) + '-15'
-    if (job) add('jobDemo' + i, date, job, eurId)
-    if (i && kind && k && !s.txs.some((t) => month(t.date) === month(date) && t.title === k.title))
-      add('kindDemo' + i, date, k.amount, k.account)
-  }
-  return copy
 }
 export const amountLabel = (s: State, t: Tx) =>
   (out(t) ? '−' : t.kind === 'transfer' ? '' : '+') + cash(t.amount, currency(s, t))

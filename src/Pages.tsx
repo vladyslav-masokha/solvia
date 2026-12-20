@@ -1,3 +1,7 @@
+import { CashPanel, Contracts, DebtTimeline, Simulator, PendingGift } from './Plan'
+import { beforeSync } from './sync'
+import { months, period } from './planning'
+import { backupBeforeUpdate, legacyPlan, migrationKey, normalize, upgrade, storageKey } from './migrate'
 import { useRef, useState } from 'react'
 import { Check, ChevronRight, Download, Plus, Search, ShieldCheck, Target, Upload } from 'lucide-react'
 import {
@@ -23,7 +27,6 @@ import {
   pct,
   schema,
   seed,
-  shift,
   states,
   today,
   total,
@@ -43,7 +46,6 @@ import {
   impact,
   limits,
   monthly,
-  scenario,
   schedule,
   summary,
   value,
@@ -178,12 +180,23 @@ export function Transactions({ calendar = false }) {
               <span>≈ Орієнтовна дата</span>
             </div>
             <p className="hint">
-              Залишок у валюті операції після кожної події, без розподілу лімітів. Червоний залишок
-              означає нестачу коштів. Виберіть подію, щоб змінити дату чи підтвердити оплату.
+              Прогноз за рахунком і фактичний баланс валюти після події. Ліміти не списуються. Червоний
+              залишок означає нестачу коштів. Виберіть подію, щоб змінити дату чи підтвердити оплату.
             </p>
           </>
         )}
       </section>
+      {calendar ? (
+        <CashPanel />
+      ) : (
+        <section className="panel">
+          <div className="row wrap">
+            <h2>Очікувані доходи</h2>
+            <small>Без визначеної дати</small>
+          </div>
+          {s.expectedGift ? <PendingGift /> : <small>Немає непідтверджених надходжень</small>}
+        </section>
+      )}
       {grid ? (
         <div className="calendarWrap">
           <section className="calendar">
@@ -213,9 +226,10 @@ export function Transactions({ calendar = false }) {
                           {t.estimate ? '≈ ' : ''}
                           {t.title}
                           <b>{amountLabel(s, t)}</b>
-                          <small className={a && a.local < 0 ? 'red' : ''}>
-                            {a ? '→ ' + cash(a.local, currency(s, t)) : 'Поза прогнозом'}
+                          <small className={a && a.account < 0 ? 'red' : ''}>
+                            {a ? '→ ' + cash(a.account, currency(s, t)) : 'Поза прогнозом'}
                           </small>
+                          {a && <small>Факт {cash(a.actual, currency(s, t))}</small>}
                         </button>
                       )
                     })}
@@ -347,18 +361,10 @@ export function Budget() {
     </>
   )
 }
-function Switch({ value, label, on }: { value: boolean; label: string; on: (v: boolean) => void }) {
-  return (
-    <button role="switch" aria-checked={value} className="switch" onClick={() => on(!value)}>
-      <i />
-      {label}
-    </button>
-  )
-}
 export function Debts() {
-  const { s, save, open } = useApp()
+  const { s, open } = useApp()
   const all = schedule(s, '9999-12-31')
-  const five = s.debts.find((d) => d.id === 'm5' && d.status === 'plan')
+
   return (
     <>
       <section className="panel stack">
@@ -369,61 +375,59 @@ export function Debts() {
           </div>
           <Add run={() => open({ type: 'debt' })}>Додати борг</Add>
         </div>
-        {five && (
-          <Switch
-            value={s.includeLoan}
-            label="Включити розстрочку №5 у прогноз"
-            on={(v) => save({ ...s, includeLoan: v })}
-          />
-        )}
         <p className="hint">
           Невідомі залишки та заплановані кредити не входять до загальної суми. Відкрийте борг для
           перегляду графіка й історії.
         </p>
       </section>
+      <Contracts />
       <div className="pair">
-        {s.debts.map((d) => {
-          const q = debtInfo(s, d),
-            due = all.find((t) => !t.paid && t.debt === d.id && t.kind === 'debt')
-          return (
-            <button
-              key={d.id}
-              className="panel stack debtCard"
-              onClick={() => open({ type: 'detail', item: d })}
-            >
-              <div className="row">
-                <div>
-                  <h2>{d.title}</h2>
-                  <small>{d.who}</small>
+        {s.debts
+          .filter((d) => d.id !== 'm5' || d.issued)
+          .map((d) => {
+            const q = debtInfo(s, d),
+              due = all.find((t) => !t.paid && t.debt === d.id && t.kind === 'debt')
+            return (
+              <button
+                key={d.id}
+                className="panel stack debtCard"
+                onClick={() => open({ type: 'detail', item: d })}
+              >
+                <div className="row">
+                  <div>
+                    <h2>{d.title}</h2>
+                    <small>{d.who}</small>
+                  </div>
+                  <ChevronRight />
                 </div>
-                <ChevronRight />
-              </div>
-              <div className="row">
-                <b>{q.left === undefined ? 'Залишок невідомий' : cash(q.left, d.currency)}</b>
-                <span
-                  className={
-                    'pill ' + (q.closed ? 'green' : d.status === 'late' || d.id === 'zeit' ? 'red' : '')
-                  }
-                >
-                  {q.closed ? 'Погашений' : d.id === 'zeit' ? 'Терміново' : states[d.status]}
-                </span>
-              </div>
-              {q.progress !== undefined && (
-                <>
-                  <Bar p={q.progress} color="var(--green)" />
-                  <small>Погашено {q.progress}%</small>
-                </>
-              )}
-              {due && (
-                <div className="row muted">
-                  <span>Платіж {fmt(due.date)}</span>
-                  <span>{cash(due.amount, d.currency)}</span>
+                <div className="row">
+                  <b>{q.left === undefined ? 'Залишок невідомий' : cash(q.left, d.currency)}</b>
+                  <span
+                    className={
+                      'pill ' +
+                      (q.closed ? 'green' : d.status === 'late' || d.id === 'zeit' ? 'red' : '')
+                    }
+                  >
+                    {q.closed ? 'Погашений' : d.id === 'zeit' ? 'Терміново' : states[d.status]}
+                  </span>
                 </div>
-              )}
-            </button>
-          )
-        })}
+                {q.progress !== undefined && (
+                  <>
+                    <Bar p={q.progress} color="var(--green)" />
+                    <small>Погашено {q.progress}%</small>
+                  </>
+                )}
+                {due && (
+                  <div className="row muted">
+                    <span>Платіж {fmt(due.date)}</span>
+                    <span>{cash(due.amount, d.currency)}</span>
+                  </div>
+                )}
+              </button>
+            )
+          })}
       </div>
+      <DebtTimeline />
     </>
   )
 }
@@ -521,12 +525,7 @@ function Chart({
 }
 export function Analytics() {
   const { s, m } = useApp()
-  const [loan, toggle] = useState(s.includeLoan),
-    [gift, choose] = useState(0),
-    [job, setJob] = useState(''),
-    [kind, set] = useState(false)
-  const sim = scenario(s, gift, Math.round(Number(job) * 100), kind, loan, shift(m, 2))
-  const periods = Array.from({ length: 6 }, (_, i) => shift(m, i - 3)),
+  const periods = months,
     trend = periods.map((k) => {
       const end = k + '-31',
         q = summary(s, k),
@@ -536,66 +535,19 @@ export function Analytics() {
         in: q.income,
         out: q.expenses,
         bal: (balance(s, 'EUR', txs) + eur(s, balance(s, 'UAH', txs), 'UAH')) / 100,
-        debt: debtTotal({ ...s, txs }) / 100,
+        debt: period(s, k).debt.left / 100,
       }
     })
-  const result = [m, shift(m, 1), shift(m, 2)].map((k) => ({ k, v: forecast(sim, k).end }))
   return (
     <>
-      <section className="panel stack">
-        <h2>Симулятор сценаріїв</h2>
-        <div className="toolbar">
-          {s.debts.some((d) => d.id === 'm5') && (
-            <Switch label={s.debts.find((d) => d.id === 'm5')!.title} value={loan} on={toggle} />
-          )}
-          {s.txs.some((t) => t.id === 'kind') && (
-            <Switch
-              label={s.txs.find((t) => t.id === 'kind')!.title + ' із лютого'}
-              value={kind}
-              on={set}
-            />
-          )}
-        </div>
-        <div className="fields">
-          <label>
-            Подарунок
-            <select value={gift} onChange={(e) => choose(+e.target.value)}>
-              <option value={0}>Без подарунків</option>
-              <option value={500000}>5 000 ₴</option>
-              <option value={1000000}>10 000 ₴</option>
-            </select>
-          </label>
-          <label>
-            Дохід від роботи 15-го щомісяця, €
-            <input
-              value={job}
-              placeholder="0"
-              onChange={(e) =>
-                setJob(Math.max(0, +e.target.value) === +e.target.value ? e.target.value : '')
-              }
-              type="number"
-              step=".01"
-              min="0"
-            />
-          </label>
-        </div>
-        <div className="results">
-          {result.map((r) => (
-            <div key={r.k}>
-              <small>{monthName(r.k)}</small>
-              <b className={r.v < 0 ? 'red' : 'green'}>{cash(r.v)}</b>
-            </div>
-          ))}
-        </div>
-        <p className="hint">
-          Прогноз на кінець місяця за внесеними подіями й лімітами. Зміни симулятора не записуються на
-          рахунки.
-        </p>
-      </section>
-      <div className="split">
-        <ForecastChart data={sim} />
-        <Structure />
-      </div>
+      <Simulator>
+        {(sim) => (
+          <div className="split">
+            <ForecastChart data={sim} />
+            <Structure />
+          </div>
+        )}
+      </Simulator>
       <div className="pair">
         <Chart
           title="Доходи та витрати, €"
@@ -603,7 +555,10 @@ export function Analytics() {
           data={trend.map((t) => ({ x: t.x, Доходи: t.in / 100, Витрати: t.out / 100 }))}
         />
         <Chart title="Фактичний баланс, €" data={trend.map((t) => ({ x: t.x, Баланс: t.bal }))} />
-        <Chart title="Відомий залишок боргів, €" data={trend.map((t) => ({ x: t.x, Борг: t.debt }))} />
+        <Chart
+          title="Прогноз боргів на 2027 рік, €"
+          data={trend.map((t) => ({ x: t.x, Борг: t.debt }))}
+        />
         <section className="panel stack">
           <h2>Використання бюджету</h2>
           {summary(s, m)
@@ -674,8 +629,13 @@ export function Preferences() {
   }
   function restore(raw: string) {
     try {
-      const data = schema.parse(JSON.parse(raw))
-      confirm('Замінити поточні дані даними з копії?', () => save(data, 'Дані відновлено'))
+      const incoming = schema.parse(JSON.parse(raw))
+      const data = s.planRevision && legacyPlan(incoming) ? upgrade(incoming, s) : normalize(incoming)
+      confirm('Замінити поточні дані даними з копії?', () => {
+        localStorage.setItem('solvia.before-import', JSON.stringify(s))
+        if (legacyPlan(incoming)) backupBeforeUpdate(localStorage, raw)
+        save(data, 'Дані відновлено')
+      })
     } catch {
       notice('Файл пошкоджений або має інший формат')
     }
@@ -749,9 +709,81 @@ export function Preferences() {
       </div>
       <section className="panel stack">
         <h2>Дані та резервні копії</h2>
+        {localStorage.getItem('solvia.before-import') && (
+          <button
+            className="btn"
+            onClick={() =>
+              download('json', localStorage.getItem('solvia.before-import')!, 'application/json')
+            }
+          >
+            Завантажити копію до імпорту
+          </button>
+        )}
+        {localStorage.getItem(migrationKey) && (
+          <button
+            className="btn"
+            onClick={() => download('json', localStorage.getItem(migrationKey)!, 'application/json')}
+          >
+            Завантажити копію до оновлення
+          </button>
+        )}
+        {window.solviaConnect && !window.solviaSync && (
+          <label className="stack">
+            Підключити синхронізацію через приватне посилання у файлі TXT
+            <input
+              type="file"
+              accept=".txt"
+              onChange={async (e) => {
+                const file = e.target.files?.[0]
+                if (!file) return
+                try {
+                  await window.solviaConnect!(await file.text())
+                } catch {
+                  notice('Перевірте файл приватного посилання SOLVIA')
+                }
+              }}
+            />
+          </label>
+        )}
+        {localStorage.getItem(beforeSync) && (
+          <button
+            className="btn"
+            onClick={() => download('json', localStorage.getItem(beforeSync)!, 'application/json')}
+          >
+            Копія до синхронізації
+          </button>
+        )}
+        {legacyPlan(s) && (
+          <label className="stack">
+            Оновити лише умови договорів із захищеної копії
+            <input
+              type="file"
+              accept=".json"
+              onChange={async (e) => {
+                const file = e.target.files?.[0]
+                if (!file) return
+                try {
+                  const ref = schema.parse(JSON.parse(await file.text()))
+                  const next = upgrade(s, ref)
+                  confirm(
+                    'Оновити графіки кредитів і додати відсутні місяці? Фактичні операції та ліміти збережуться.',
+                    () => {
+                      backupBeforeUpdate(localStorage, localStorage.getItem(storageKey)!)
+                      save(next, 'Умови договорів оновлено')
+                    },
+                  )
+                } catch {
+                  notice('Перевірте файл договорів')
+                }
+              }}
+            />
+          </label>
+        )}
         <p className="hint">
-          Дані зберігаються лише в цьому браузері. Завантажте JSON для перенесення на інший пристрій. CSV
-          містить збережені операції без автоматичних повторень.
+          {window.solviaSync
+            ? 'Дані зберігаються в браузері та синхронізуються в зашифрованому вигляді через Netlify. Якщо зміни конфліктують, пріоритет має телефон. На новому пристрої відкрийте той самий приватний QR-код.'
+            : 'Локальне збереження. Щоб перенести дані, експортуйте JSON або відкрийте приватний QR-код.'}{' '}
+          CSV містить збережені операції без автоматичних повторень.
         </p>
         <div className="toolbar">
           <button
@@ -812,11 +844,24 @@ export function Preferences() {
             className="btn danger"
             onClick={() =>
               confirm(
-                'Видалити всі фінансові дані та локальну резервну копію? Залишаться стандартні порожні рахунки й категорії.',
+                window.solviaSync
+                  ? 'Видалити дані на цьому пристрої та відключити його від синхронізації? Зашифрована копія залишиться на Netlify.'
+                  : 'Видалити всі фінансові дані та локальну резервну копію? Залишаться стандартні порожні рахунки й категорії.',
                 () => {
                   localStorage.removeItem('solvia.backup')
                   localStorage.removeItem('solvia.unreadable')
                   setCopy(null)
+                  if (window.solviaSync) {
+                    localStorage.removeItem(storageKey)
+                    localStorage.removeItem('solvia.synced')
+                    localStorage.removeItem('solvia.initialized')
+                    localStorage.removeItem(beforeSync)
+                    localStorage.removeItem('solvia.previous-sync')
+                    const request = indexedDB.deleteDatabase('solvia-device')
+                    request.onsuccess = () => location.reload()
+                    request.onerror = () => notice('Не вдалося відключити пристрій')
+                    return
+                  }
                   save(seed())
                 },
               )

@@ -1,3 +1,5 @@
+import { period } from './planning'
+import { CashPanel } from './Plan'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -288,8 +290,8 @@ export function Dashboard() {
   const q = summary(s, m),
     eur = balance(s, 'EUR'),
     uah = balance(s, 'UAH'),
-    debt = debtTotal(s),
-    due = q.plan.filter((t) => !t.paid)
+    debt = debtTotal(s, s.display),
+    due = period(s, m).near
   const next = due.find((t) => t.kind === 'income'),
     credit = due.find(
       (t) => t.debt && t.kind === 'debt' && !['zeit', 'personal', 'friend'].includes(t.debt),
@@ -299,7 +301,7 @@ export function Dashboard() {
     .filter((t) => t.paid)
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, 5)
-  const unknown = s.debts.filter((d) => debtInfo(s, d).left === undefined).length
+  const unknown = s.debts.filter((d) => d.status !== 'plan' && debtInfo(s, d).left === undefined).length
   return (
     <>
       <div className="stats">
@@ -335,7 +337,7 @@ export function Dashboard() {
           label="Заборгованість"
           icon={<CreditCard />}
           tone="violet"
-          value={cash(debt)}
+          value={cash(debt, s.display)}
           sub={
             unknown ? (
               <Link to="/debts">
@@ -351,6 +353,7 @@ export function Dashboard() {
         <ForecastChart />
         <Structure />
       </div>
+      <CashPanel />
       <div className="split">
         <section className="panel">
           <div className="row">
@@ -370,7 +373,7 @@ export function Dashboard() {
             <h2>Бюджет на місяць</h2>
             <Jump to="/budget">Деталі</Jump>
           </div>
-          <div className="balanceLabel">Доступний бюджет</div>
+          <div className="balanceLabel">Залишок лімітів</div>
           <div className="big">{cash(q.available)}</div>
           <Bar
             p={pct(

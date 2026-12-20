@@ -52,7 +52,15 @@ interface AppData {
 }
 export const Context = createContext<AppData>(null!)
 export const useApp = () => useContext(Context)
-export function Modal({ title, children }: { title: string; children: ReactNode }) {
+export function Modal({
+  title,
+  children,
+  dismiss,
+}: {
+  title: string
+  children: ReactNode
+  dismiss?: () => void
+}) {
   const ref = useRef<HTMLDialogElement>(null),
     { open } = useApp()
   useEffect(() => {
@@ -64,15 +72,19 @@ export function Modal({ title, children }: { title: string; children: ReactNode 
     <dialog
       aria-label={title}
       ref={ref}
-      onCancel={() => open(null)}
+      onCancel={() => (dismiss ? dismiss() : open(null))}
       onClick={(e) => {
-        if (e.target === ref.current) open(null)
+        if (e.target === ref.current) dismiss ? dismiss() : open(null)
       }}
     >
       <div className="dialogBody">
         <div className="row mb-5">
           <h2>{title}</h2>
-          <button aria-label="Закрити" onClick={() => open(null)} className="icon">
+          <button
+            aria-label="Закрити"
+            onClick={() => (dismiss ? dismiss() : open(null))}
+            className="icon"
+          >
             <X />
           </button>
         </div>
@@ -227,7 +239,7 @@ export function TxRow({
   upcoming = false,
 }: {
   t: Tx
-  after?: { sum: number; local: number }
+  after?: { sum: number; local: number; actual: number; account: number }
   short?: boolean
   upcoming?: boolean
 }) {
@@ -276,8 +288,10 @@ export function TxRow({
           {amountLabel(s, t)}
         </strong>
         {after ? (
-          <small className={after.local < 0 ? 'red' : ''}>
-            Залишок {cash(after.local, currency(s, t))}
+          <small className={after.account < 0 ? 'red' : ''}>
+            Рахунок {cash(after.account, currency(s, t))}
+            <br />
+            Факт {cash(after.actual, currency(s, t))}
           </small>
         ) : short && !upcoming ? (
           <small>{t.paid ? 'Виконано' : 'Заплановано'}</small>
