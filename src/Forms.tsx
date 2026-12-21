@@ -500,8 +500,15 @@ function Detail({ item: d }: Extract<Popup, { type: 'detail' | 'early' }>) {
             Редагувати
           </button>
           {!q.closed && (
-            <button className="btn green" onClick={() => open({ type: 'early', item: d })}>
-              Погасити достроково
+            <button
+              className="btn green"
+              onClick={() =>
+                d.id === 'zeit' && due[0]
+                  ? open({ type: 'tx', item: { ...due[0], date: today(), paid: true, estimate: false } })
+                  : open({ type: 'early', item: d })
+              }
+            >
+              {d.id === 'zeit' ? 'Оплатити власними коштами' : 'Погасити достроково'}
             </button>
           )}
         </div>

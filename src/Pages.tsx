@@ -1,4 +1,4 @@
-import { CashPanel, Contracts, DebtTimeline, Simulator, PendingGift } from './Plan'
+import { UndatedBills, CashPanel, Contracts, DebtTimeline, Simulator, PendingGift } from './Plan'
 import { beforeSync } from './sync'
 import { months, period } from './planning'
 import { backupBeforeUpdate, legacyPlan, migrationKey, normalize, upgrade, storageKey } from './migrate'
@@ -186,6 +186,7 @@ export function Transactions({ calendar = false }) {
           </>
         )}
       </section>
+      {!calendar && <UndatedBills />}
       {calendar ? (
         <CashPanel />
       ) : (
@@ -349,6 +350,7 @@ export function Budget() {
           в EUR. Тижневі та додаткові періоди контролюються окремо.
         </p>
       </section>
+      {mode === 0 && <UndatedBills />}
       {mode === 2 ? (
         <div className="pair">
           {blocks.map((b) => (
@@ -686,6 +688,15 @@ export function Preferences() {
             Вкажіть кількість місяців повтору у формі транзакції. Кредитні графіки налаштовуються в
             розділі боргів.
           </p>
+          {s.monthlyBills?.map((b) => (
+            <div className="row wrap" key={b.id}>
+              <span>
+                {b.title}
+                <small>Щомісяця з {monthName(b.from)} · без дати</small>
+              </span>
+              <b>{cash(b.amount)}</b>
+            </div>
+          ))}
           {s.txs
             .filter((t) => t.repeat)
             .map((t) => (

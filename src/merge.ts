@@ -41,6 +41,16 @@ export function mergePlan(base: State, local: State, remote: State, phone: boole
   )
   return schema.parse({
     ...remote,
+    ...(base.monthlyBills || local.monthlyBills || remote.monthlyBills
+      ? {
+          monthlyBills: records(
+            base.monthlyBills || [],
+            local.monthlyBills || [],
+            remote.monthlyBills || [],
+            id,
+          ),
+        }
+      : {}),
     ...(rate
       ? { manual: true, fx: rate.fx }
       : { manual: false, fx: auto.fx, sell: auto.sell, asOf: auto.asOf, fetched: auto.fetched }),

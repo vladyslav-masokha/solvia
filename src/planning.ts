@@ -54,8 +54,9 @@ export function period(s: State, m: string) {
   const reserve = Math.max(0, q.reserve)
   const pending = q.plan.filter((t) => !t.paid)
   const mandatory = pending.filter(out)
-  const mandatorySum = total(mandatory, (t) => value(s, t))
+  const mandatorySum = q.unassigned + total(mandatory, (t) => value(s, t))
   const recurring = (t: Tx) =>
+    !!s.monthlyBills?.some((b) => t.id.startsWith(b.id + ':')) ||
     !!t.repeat ||
     !!s.txs.find((x) => x.repeat && t.id.startsWith(x.id + ':')) ||
     ['phone', 'transport'].includes(t.cat)
@@ -78,7 +79,7 @@ export function period(s: State, m: string) {
     payment = near.find(out)
   const before = near.filter((t) => out(t) && (income ? t.date < income.date : t.date <= lastDate))
   const liquid = equivalent(s, balance(s, 'EUR'), balance(s, 'UAH'))
-  const committed = total(before, (t) => value(s, t))
+  const committed = q.unassigned + total(before, (t) => value(s, t))
   const budgetToIncome = liquid - reserve - committed
   const deficits = flow.points.filter((p) => p.v < 0)
   const futureIncome = total(
@@ -91,10 +92,12 @@ export function period(s: State, m: string) {
     q.plan.filter((t) => t.kind === 'income' && month(t.date) < m),
     (t) => value(s, t),
   )
-  const fixed = total(
-    costs.filter((t) => !credit(t) && !living(t) && recurring(t)),
-    (t) => value(s, t),
-  )
+  const fixed =
+    q.unassigned +
+    total(
+      costs.filter((t) => !credit(t) && !living(t) && recurring(t)),
+      (t) => value(s, t),
+    )
   const repayments = total(costs.filter(credit), (t) => value(s, t))
   const once = total(
     costs.filter((t) => !credit(t) && !living(t) && !recurring(t)),
@@ -118,7 +121,7 @@ export function period(s: State, m: string) {
     payment,
     committed,
     budgetToIncome,
-    available: Math.max(0, liquid - reserve),
+    available: Math.max(0, liquid - reserve - q.unassigned),
     deficits,
     min: Math.round(Math.min(...flow.points.map((p) => p.v)) * 100),
     fixed,

@@ -14,7 +14,16 @@ import {
   type State,
   type Currency,
 } from './model'
-import { balance, currency, debtInfo, debtTotal, equivalent, forecast } from './finance'
+import {
+  payBill,
+  pendingBills,
+  balance,
+  currency,
+  debtInfo,
+  debtTotal,
+  equivalent,
+  forecast,
+} from './finance'
 import { activate, months, period, simulate, timeline, type LoanInput, type Scenario } from './planning'
 import { Bar, Modal, useApp } from './ui'
 import { axis, tip } from './Dashboard'
@@ -128,6 +137,72 @@ export function PendingGift() {
     </>
   )
 }
+export function UndatedBills() {
+  const { s, m, save, notice } = useApp()
+  const [selected, select] = useState('')
+  const bills = pendingBills(s, m)
+  if (!bills.length) return null
+  const active = bills.find((b) => b.id === selected)
+  const net = balance(s, 'EUR') - total(bills, (b) => b.amount)
+  const zeit = s.debts.find((d) => d.id === 'zeit' && d.status !== 'plan')
+  const due = zeit && debtInfo(s, zeit).left
+  return (
+    <section className="panel stack">
+      <h2>Платежі без дати · {monthName(m)}</h2>
+      {bills.map((b) => (
+        <div key={b.id} className="row wrap">
+          <span>
+            <strong>
+              {b.title} · {cash(b.amount)}
+            </strong>
+            <small>Щомісяця · не сплачено</small>
+          </span>
+          <button className="btn" onClick={() => select(b.id)}>
+            Підтвердити оплату
+          </button>
+        </div>
+      ))}
+      <small>Суму враховано в прогнозі як резерв. Фактичний баланс зміниться після оплати.</small>
+      {m === month(today()) && (
+        <p className="hint">
+          З поточного балансу EUR після оплати залишиться {cash(net)}.
+          {!!due && (
+            <>
+              {' '}
+              Після додаткової оплати {zeit!.title} власними коштами — {cash(net - due)}.
+            </>
+          )}
+        </p>
+      )}
+      {active && (
+        <Modal title={active.title} dismiss={() => select('')}>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              try {
+                save(payBill(s, m, active.id, String(new FormData(e.currentTarget).get('date'))))
+                select('')
+              } catch (e) {
+                notice((e as Error).message)
+              }
+            }}
+          >
+            <p>
+              {monthName(m)} · {cash(active.amount)} ·{' '}
+              {s.accounts.find((a) => a.id === active.account)?.title}
+            </p>
+            <label>
+              Фактична дата оплати
+              <input type="date" name="date" required max={today()} />
+            </label>
+            <button className="primary">Підтвердити списання</button>
+          </form>
+        </Modal>
+      )}
+    </section>
+  )
+}
 export function CashPanel() {
   const { s, m } = useApp()
   const p = period(s, m)
@@ -139,40 +214,43 @@ export function CashPanel() {
     (t) => !t.paid && month(t.date) === m && (p.flow.after.get(t.id)?.account ?? 0) < 0,
   )
   return (
-    <section className="panel stack">
-      <Equivalents />
-      <Figures
-        items={[
-          ['Доступно після резерву', amount(p.available)],
-          ['Резерв за планом', cash(p.reserve)],
-          ['Обов’язкові платежі', cash(p.mandatorySum)],
-          ['До наступного доходу', amount(Math.max(0, p.budgetToIncome))],
-          ['Зарезервовано на платежі', cash(p.committed)],
-          [
-            'Дефіцит до виплати',
-            <span className={p.budgetToIncome < 0 ? 'red' : ''}>
-              {cash(Math.max(0, -p.budgetToIncome))}
-            </span>,
-          ],
-        ]}
-      />
-      <div className="row wrap">
-        <span>Наступна виплата</span>
-        <strong>{next(p.income)}</strong>
-      </div>
-      <div className="row wrap">
-        <span>Наступний платіж</span>
-        <strong>{next(p.payment)}</strong>
-      </div>
-      {miss && (
-        <p className="warning">
-          {fmt(miss.date)} · {s.accounts.find((a) => a.id === miss.account)?.title} · бракує{' '}
-          {cash(-p.flow.after.get(miss.id)!.account, currency(s, miss))}. Кошти між рахунками не
-          переказуються автоматично.
-        </p>
-      )}
-      <PendingGift />
-    </section>
+    <>
+      <UndatedBills />
+      <section className="panel stack">
+        <Equivalents />
+        <Figures
+          items={[
+            ['Доступно після резерву', amount(p.available)],
+            ['Резерв за планом', cash(p.reserve)],
+            ['Обов’язкові платежі', cash(p.mandatorySum)],
+            ['До наступного доходу', amount(Math.max(0, p.budgetToIncome))],
+            ['Зарезервовано на платежі', cash(p.committed)],
+            [
+              'Дефіцит до виплати',
+              <span className={p.budgetToIncome < 0 ? 'red' : ''}>
+                {cash(Math.max(0, -p.budgetToIncome))}
+              </span>,
+            ],
+          ]}
+        />
+        <div className="row wrap">
+          <span>Наступна виплата</span>
+          <strong>{next(p.income)}</strong>
+        </div>
+        <div className="row wrap">
+          <span>Наступний платіж</span>
+          <strong>{next(p.payment)}</strong>
+        </div>
+        {miss && (
+          <p className="warning">
+            {fmt(miss.date)} · {s.accounts.find((a) => a.id === miss.account)?.title} · бракує{' '}
+            {cash(-p.flow.after.get(miss.id)!.account, currency(s, miss))}. Кошти між рахунками не
+            переказуються автоматично.
+          </p>
+        )}
+        <PendingGift />
+      </section>
+    </>
   )
 }
 
@@ -341,6 +419,8 @@ export function AnnualPlan() {
                   ['Разові витрати й борги', cash(p.once)],
                   ['Бюджет на життя', cash(p.essentials)],
                   ['Резерв', cash(p.reserve)],
+                  ['У постійних витратах без дати', cash(p.q.unassigned)],
+                  ['Вільно після резерву без наступної виплати', amount(p.budgetEnd - p.reserve)],
                   ['Активні кредити на кінець', p.debt.credits],
                   ['Баланс за фактом', amount(p.flow.actual)],
                   ['Залишок боргу', amount(p.debt.left)],

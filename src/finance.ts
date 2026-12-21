@@ -212,14 +212,41 @@ export function limits(s: State, b: Block) {
     }
   })
 }
-export const monthly = (s: State, m: string) =>
-  s.blocks.find((b) => b.type === 'month' && month(b.from) === m) ?? {
+export function pendingBills(s: State, m: string) {
+  return (s.monthlyBills || [])
+    .filter((b) => b.from <= m)
+    .map((b) => ({ ...b, id: b.id + ':' + m }))
+    .filter((b) => !s.skip.includes(b.id) && !s.txs.some((t) => t.id === b.id))
+}
+export function payBill(s: State, m: string, id: string, date: string): State {
+  const bill = pendingBills(s, m).find((b) => b.id === id)
+  if (!bill || !date || date > today()) throw Error('Перевірте дату та статус платежу.')
+  return replaceTx(s, {
+    id,
+    title: bill.title,
+    account: bill.account,
+    cat: bill.cat,
+    amount: bill.amount,
+    kind: 'expense',
+    date,
+    month: m,
+    paid: true,
+  })
+}
+export function monthly(s: State, m: string): Block {
+  const block = s.blocks.find((b) => b.type === 'month' && month(b.from) === m) ?? {
     type: 'month' as const,
     from: m + '-01',
     until: m + '-' + last(m),
     limits: {},
   }
+  const limits: Record<string, number> = {}
+  for (const b of s.monthlyBills || []) if (b.from <= m) limits[b.cat] = (limits[b.cat] || 0) + b.amount
+  return { ...block, limits: { ...limits, ...block.limits } }
+}
 export function summary(s: State, m: string) {
+  const undated = pendingBills(s, m)
+  const unassigned = total(undated, (b) => b.amount)
   const b = monthly(s, m),
     all = schedule(s, b.until),
     list = all.filter((t) => budgetMonth(t) === m),
@@ -235,13 +262,20 @@ export function summary(s: State, m: string) {
   const groups = s.cats.map((c) => {
     const items = plan.filter((t) => out(t) && t.cat === c.id)
     const spent = expenses(items.filter((t) => t.paid))
-    const scheduled = expenses(items)
+    const scheduled =
+      expenses(items) +
+      total(
+        undated.filter((b) => b.cat === c.id),
+        (b) => b.amount,
+      )
     const extra = ['food', 'home'].includes(c.id) ? Math.max(0, (b.limits[c.id] || 0) - scheduled) : 0
     return { ...c, spent, sum: scheduled + extra, extra }
   })
   const reserve = budget.find((l) => l.id === 'reserve')?.rest || 0
   return {
     all,
+    undated,
+    unassigned,
     list,
     plan,
     actual,
@@ -259,7 +293,7 @@ export function summary(s: State, m: string) {
   }
 }
 export function forecast(s: State, m: string, spread = true) {
-  const { all, groups } = summary(s, m)
+  const { all, groups, unassigned } = summary(s, m)
   const rows = all.filter((t) => included(s, t))
   let e = balance(s, 'EUR', []),
     u = balance(s, 'UAH', []),
@@ -305,7 +339,12 @@ export function forecast(s: State, m: string, spread = true) {
       }
     }
   rows.filter((t) => t.date < first).forEach(apply)
+  // Unscheduled monthly bills reduce spendable funds, without inventing a debit date.
+  const starts = (s.monthlyBills || []).map((b) => b.from).sort()
+  if (starts.length)
+    for (let k = starts[0]; k < m; k = shift(k, 1)) extra += total(pendingBills(s, k), (b) => b.amount)
   const opening = sum()
+  extra += unassigned
   const daily = Array.from({ length: last(m) }, (_, i) => ({ date: m + '-' + pad(i + 1), extra: 0 }))
   if (spread)
     for (const g of groups.filter((g) => g.extra)) {

@@ -112,6 +112,18 @@ export const schema = z
     includeLoan: z.boolean(),
     accounts: z.array(account).min(1),
     cats: z.array(z.object({ id, title: id })).min(1),
+    monthlyBills: z
+      .array(
+        z.object({
+          id,
+          title: id,
+          account: id,
+          cat: id,
+          amount: cents.positive(),
+          from: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+        }),
+      )
+      .optional(),
     txs: z.array(tx),
     debts: z.array(debt),
     goals: z.array(goal),
@@ -124,6 +136,11 @@ export const schema = z
       [s.accounts, s.debts, s.cats, s.txs, s.goals].every(
         (arr) => new Set(arr.map((x) => x.id)).size === arr.length,
       ) &&
+      (!s.monthlyBills ||
+        (new Set(s.monthlyBills.map((b) => b.id)).size === s.monthlyBills.length &&
+          s.monthlyBills.every(
+            (b) => acc(b.account)?.currency === 'EUR' && s.cats.some((c) => c.id === b.cat),
+          ))) &&
       s.txs.every(
         (t) =>
           acc(t.account) &&
